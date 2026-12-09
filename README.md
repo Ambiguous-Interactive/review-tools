@@ -25,6 +25,24 @@ one COMMENT review per attempt with a global finding limit; reported usage is su
 Actions logs distinguish the requested model from each distinct model reported by the API.
 The hidden review record and artifact retain the reported model IDs.
 
+When a base guide mentions Unity or the diff excludes a `.meta` file, the reviewer checks
+companions for reviewed assets under an `Assets` directory or the package roots `Editor/`,
+`Runtime/` and `Tests/`. A single GitHub metadata query reads object types at the captured
+head for up to 64 asset paths totaling 8,000 characters. It skips names the Unity importer ignores, including tilde-suffixed paths, CVS directories, temporary files and dot-prefixed paths outside the project’s root StreamingAssets folder. Resource and sensitive-file exclusions apply throughout nested fixture projects. The model receives only path and
+presence facts for its chunk. The workflow allows 30 seconds for this optional lookup
+and reserves a model request's timeout before starting it. The model can propose missing
+companions for new or renamed assets when repository policy requires them. The publisher
+checks that the asset exists and the companion is absent at the reviewed head.
+
+For ordinary findings that explicitly name the anchor's companion, the publisher recognizes
+a narrow set of single-purpose titles, absence statements and fixes, and verifies them
+through the same path. An unavailable lookup preserves ordinary findings and skips
+unverified structured proposals. Multiple targets, independent importer issues and other
+unrecognized wording stay visible. Comments mentioning Unity metadata get a note when
+the anchor's companion is tracked. On these chunks the publisher omits free-form summaries
+mentioning metadata, companions, sidecars or GUIDs, since they can repeat an unverified
+allegation independently of the findings. It preserves other summaries.
+
 The reviewer retains useful partial results when a file or line cannot fit, a chunk fails,
 guides are unavailable, or the request/time budget is reached. It reserves time to publish
 completed work before the workflow deadline (the script's default review budget is ten minutes).
