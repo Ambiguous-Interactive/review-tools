@@ -144,8 +144,8 @@ def block_path(lines: Sequence[str]) -> str:
     for line in lines:
         if line.startswith("@@ "):
             break
-        if line.startswith("rename to "):
-            return unquote_git_path(line.removeprefix("rename to ").rstrip("\n"))
+        if line.startswith(("rename to ", "copy to ")):
+            return unquote_git_path(line.split(" ", 2)[2].rstrip("\n"))
         if line.startswith("+++ "):
             new = side_path(line[4:])
             if new:
@@ -204,7 +204,7 @@ def skipped_block(path: str, text: str) -> bool:
             break
         if line.startswith(("--- ", "+++ ")) and is_skipped(side_path(line[4:])):
             return True
-        if line.startswith(("rename from ", "rename to ")) and is_skipped(unquote_git_path(line.split(" ", 2)[2])):
+        if line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")) and is_skipped(unquote_git_path(line.split(" ", 2)[2])):
             return True
     return False
 

@@ -216,3 +216,13 @@ def test_only_imported_assets_can_generate_missing_companion_findings(path, expe
     answer = dict(findings=[], summary='', missing_unity_meta_for=[path])
     review.verify_unity_proposals(answer, diff, {path: False})
     assert bool(answer['findings']) == expected
+
+
+def test_quoted_copy_destination_and_excluded_copy_source():
+    source = 'tooling~/fixture/Assets/Resources/private.cs'
+    dest = 'Assets/Visible copy.cs'
+    block = (f'diff --git "a/{source}" "b/{dest}"\nsimilarity index 100%\n'
+             f'copy from "{source}"\ncopy to "{dest}"\n')
+    assert review.split_diff(block)[0][0] == dest
+    chunks, _, _ = review.plan_review(block, 8000, 1)
+    assert not chunks

@@ -30,3 +30,5 @@ In a replay of all 70 original named warnings, the publisher cleared 11 verbatim
 A second historical control used a script genuinely added without its companion and a corrective commit on a later PR. Given the identical introducing diff and a structured proposal, the publisher warned on the original head and cleared the warning with the real repaired tree. The source repositories and raw review texts stay in the private audit.
 
 A negative control exposed false missing-companion proposals for names Unity never imports. Five cases failed before restricting the import scope. Controls now cover dot-prefixed paths, tilde suffixes, CVS directories, temporary files and fixture projects outside the import root. See the [Unity hidden-assets documentation](https://docs.unity3d.com/6000.0/Documentation/Manual/SpecialFolders.html).
+
+Independent review caught the root StreamingAssets exception for dot-prefixed files and a copy-header path that skipped the rename-side checks. Both reproduced before the fixes. The final controls keep the StreamingAssets exception, preserve sensitive-file exclusions and filter both sides of quoted copies and renames.
