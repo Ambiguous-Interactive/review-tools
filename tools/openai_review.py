@@ -15,6 +15,7 @@ import argparse
 import base64
 import fnmatch
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -405,15 +406,20 @@ def read_guide(root: pathlib.Path) -> str:
     return "\n\n".join(parts) if parts else "The repository has no guide file."
 
 
-def unity_asset_paths(diff: str) -> list[str]:
+def unity_asset_paths(diff: str, *, introduced_only: bool = False) -> list[str]:
     """Consider postimages in conventional Unity project and package import directories."""
     paths = []
     for path, patch in split_diff(diff):
         parts = path.split("/")
         if ("Assets" in parts[:-1] or parts[0] in {"Editor", "Runtime", "Tests"}) and not is_skipped(path):
             header = patch.split("\n@@ ", 1)[0].splitlines()
-            if not any(line.startswith("+++ ") and not side_path(line[4:]) for line in header):
-                paths.append(path)
+            if any(line.startswith("+++ ") and not side_path(line[4:]) for line in header):
+                continue
+            if introduced_only and not any(line.startswith(("new file mode ", "rename to ", "copy to "))
+                                           or (line.startswith("--- ") and side_path(line[4:]) != path)
+                                           for line in header):
+                continue
+            paths.append(path)
     return paths
 
 
@@ -442,7 +448,7 @@ def lookup_unity_companions(repository: str, token: str, head_sha: str,
     try:
         response = http_json("POST", f"{GITHUB_API}/graphql", github_headers(token),
                              {"query": query, "variables": {"owner": owner, "name": name, "head": head_sha}})
-    except (urllib.error.URLError, TimeoutError, ValueError):
+    except (OSError, http.client.HTTPException, ValueError):
         response = None
     data = response.get("data") if isinstance(response, dict) and not response.get("errors") else None
     tree = data.get("repository") if isinstance(data, dict) else None
@@ -469,7 +475,8 @@ def add_unity_context(request: dict[str, Any], paths: Sequence[str], facts: Mapp
     }
     request["instructions"] += (
         "\nFor a missing Unity .meta companion, return only its asset path in missing_unity_meta_for, "
-        "and only if repository policy requires that companion and its exact-head status is absent. "
+        "and only for a newly added or renamed asset whose repository policy requires that companion "
+        "and whose exact-head status is absent. "
         "An unlisted path has unknown status. Keep independent defects, including bad importer contents "
         "or GUIDs, in findings. Do not repeat companion absence claims in findings or summary."
     )
@@ -477,18 +484,75 @@ def add_unity_context(request: dict[str, Any], paths: Sequence[str], facts: Mapp
     request["input"] = "Exact-head Unity companion status by asset: " + json.dumps(statuses) + "\n\n" + request["input"]
 
 
+# Legacy model output has no typed absence claim. Recognize a narrow, single-target
+# grammar across all three fields. Additional sentences, targets or requests must survive.
+UNITY_ABSENCE_TITLE = re.compile(
+    r"(?:missing |(?:add|commit) (?:the )?(?:required )?)(?:unity |test (?:asset|file)'s (?:unity )?)?"
+    r"(?:\.meta|meta(?:data)?)(?: (?:companion|file))?", re.I)
+UNITY_ABSENCE_REASON = re.compile(
+    r"(?:this|the) (?:new )?(?:(?:visible|unity|unity-managed|tracked|source|test) )*(?:file|script|asset|source)"
+    r"(?: under assets/?)? (?:has no|is missing) (?:committed |tracked |adjacent )?(?:\.meta|<target>)(?: file)?"
+    r"|<target> is (?:missing|absent)(?: from (?:the reviewed commit|the repository|the pr))?"
+    r"|without (?:a |its )?(?:committed |tracked )?\.meta(?: file)?"
+    r"|when unity imports this (?:new )?(?:test |source )?file without (?:a |its )?(?:committed )?\.meta(?: file)?", re.I)
+# A proven false premise can also invalidate a stated consequence. Accept only known
+# metadata consequences, never arbitrary text following a causal word such as "so".
+UNITY_ABSENCE_EFFECT = re.compile(
+    r"(?:the (?:repository's )?(?:unity |repository )?meta(?:data)? (?:lint|rule|check) (?:fails|is broken)"
+    r"|the unity meta linter reports it as missing"
+    r"|(?:violating|breaking|contrary to) the repository (?:guide|rule)"
+    r"|(?:unity|it|(?:a (?:clean |fresh )?)?unity import) (?:may (?:also )?|can |must |will )?"
+    r"generate(?:s)? (?:one|(?:a |an )?(?:new |different |local |untracked |unstable )?(?:asset |script )?guid"
+    r"|(?:the |an? )?(?:untracked |local |new )?(?:meta(?:data)?|meta file|metadata file|file))"
+    r"(?: (?:locally|on import|when importing it)){0,2}"
+    r"|(?:its (?:asset )?guid|(?:the )?asset (?:guid|identity)|the generated guid) is not stable across (?:clean )?checkouts"
+    r"|different checkouts can assign different guids"
+    r"|the asset has no stable guid in the repository"
+    r"|(?:the )?repository's metadata rule is (?:broken|violated))", re.I)
+UNITY_ABSENCE_FIX = re.compile(
+    r"(?:add(?: and (?:commit|track))?|generate and commit|commit) (?:the (?:generated |matching )?)?"
+    r"(?:<target>|\.meta)(?: file)?(?: with a (?:unique|stable) guid)?\.?", re.I)
+
+
+def single_companion_absence(finding: Mapping[str, Any]) -> bool:
+    """Match only a complete absence allegation naming the anchor's companion exactly."""
+    companion = finding["path"] + ".meta"
+    names = (companion, companion.rsplit("/", 1)[-1])
+    target = re.compile(r"(?<![\w./~-])(?:" + "|".join(re.escape(n) for n in names) + r")(?![\w/~.-])")
+    fields = [finding[k].replace("`", "").replace("’", "'") for k in ("title", "failure", "fix")]
+    # Treat sentence-ending punctuation separately from dotted or case-distinct filenames.
+    fields = [field.removesuffix(".") for field in fields]
+    if any("<target>" in field.lower() for field in fields) or not any(target.search(field) for field in fields):
+        return False
+    title, reason, remedy = (target.sub("<target>", field) for field in fields)
+    if not UNITY_ABSENCE_TITLE.fullmatch(title) or not UNITY_ABSENCE_FIX.fullmatch(remedy):
+        return False
+    premise, *effects = re.split(r"(?:[.,;] | and )(?:so )?", reason, flags=re.I)
+    return bool(UNITY_ABSENCE_REASON.fullmatch(premise) and all(UNITY_ABSENCE_EFFECT.fullmatch(e) for e in effects))
+
+
 def verify_unity_proposals(answer: dict[str, Any], diff: str, facts: Mapping[str, bool]) -> None:
     lines = commentable_lines(diff)
+    introduced = set(unity_asset_paths(diff, introduced_only=True))
+    retained = []
+    proposals = list(answer.pop("missing_unity_meta_for", []))
     for finding in answer["findings"]:
-        if facts.get(finding["path"]) is True and re.search(
-                r"\.meta\b|\bunity meta(?:data)?\b", " ".join(finding[k] for k in ("title", "failure", "fix")), re.I):
-            finding["failure"] += "\n\nExact-head check: the anchor file's .meta companion is tracked."
-    proposals = answer.pop("missing_unity_meta_for", [])
-    if proposals:
-        # The free-form summary can repeat a rejected proposal.
-        answer["summary"] = "Reviewed the supplied changes."
+        path = finding["path"]
+        if path in facts and single_companion_absence(finding):
+            proposals.append(path)
+            continue
+        if facts.get(path) is True:
+            text = " ".join(finding[k] for k in ("title", "failure", "fix"))
+            if re.search(r"\.meta\b|\bunity meta(?:data)?\b", text, re.I):
+                finding["failure"] += "\n\nExact-head check: the anchor file's .meta companion is tracked."
+        retained.append(finding)
+    answer["findings"] = retained
+    # A summary can independently repeat a companion allegation without naming its target.
+    # Keep unrelated summaries. The publisher already reports the verified finding count.
+    if re.search(r"\.meta\b|\b(?:meta(?:data)?|companions?|sidecars?|guids?)\b", answer["summary"], re.I):
+        answer["summary"] = ""
     for path in dict.fromkeys(proposals):
-        if path in lines and facts.get(path) is False:
+        if path in introduced and path in lines and facts.get(path) is False:
             answer["findings"].append({
                 "path": path, "line": min(lines[path], default=1), "severity": "minor",
                 "title": "Missing Unity metadata companion",

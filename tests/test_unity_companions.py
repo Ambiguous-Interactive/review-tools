@@ -1,5 +1,6 @@
 import base64
 import json
+import http.client
 import urllib.error
 
 import pytest
@@ -31,7 +32,7 @@ def test_exact_head_companion_is_case_sensitive_and_blob_only(monkeypatch, compa
 
 @pytest.mark.parametrize(('asset', 'companion', 'wanted'), [
     ('Blob', 'Blob', False), ('Blob', None, True), (None, None, False),
-    ('Blob', 'error', False), ('Blob', 'partial response', False),
+    ('Blob', 'error', False), ('Blob', 'incomplete', False), ('Blob', 'partial response', False),
 ])
 def test_review_checks_single_purpose_absence_proposals_and_keeps_other_findings(monkeypatch, asset, companion, wanted):
     path = 'Assets/Scripts/Player.cs'
@@ -48,6 +49,8 @@ def test_review_checks_single_purpose_absence_proposals_and_keeps_other_findings
             lookups.append(body)
             if companion == 'error':
                 raise urllib.error.URLError('quota')
+            if companion == 'incomplete':
+                raise http.client.IncompleteRead(b'')
             if companion == 'partial response':
                 return {'errors': [{'message': 'unavailable'}], 'data': {'repository': {'meta0': None}}}
             return {'data': {'repository': {'head': {'__typename': 'Commit'},
@@ -103,3 +106,89 @@ def test_unchecked_paths_cannot_gain_evidence_from_other_names(monkeypatch):
     assert facts == {paths[0]: False, paths[1]: True}
     assert len(seen) == 1
     assert 'asset63:' in seen[0]['query'] and 'asset64:' not in seen[0]['query']
+
+
+def legacy_finding(path, failure=None, fix=None, title=None):
+    return dict(path=path, line=1, severity='major', title=title or 'Missing Unity meta file',
+                failure=failure or f'This new tracked file has no `{path.rsplit("/", 1)[-1]}.meta`, so the Unity meta lint fails.',
+                fix=fix or f'Add `{path}.meta`.')
+
+
+@pytest.mark.parametrize(('fact', 'expected'), [(True, 0), (False, 1), (None, 1)])
+def test_publication_of_historical_free_text_and_summary(fact, expected):
+    path = 'Tests/Runtime/TerminalUIChromeTests.cs'
+    answer = dict(findings=[legacy_finding(path)], summary=f'{path}.meta is missing.')
+    diff = change(path, path).replace('--- a/' + path, '--- /dev/null')
+    review.verify_unity_proposals(answer, diff, {} if fact is None else {path: fact})
+    posted = review.build_review(answer, review.commentable_lines(diff), 'a' * 40, 'model', 8, {})
+    assert len(posted['comments']) == expected
+    assert f'{path}.meta is missing.' not in posted['body']
+
+
+@pytest.mark.parametrize('extra', [
+    {'failure': 'This new file has no .meta. The importer also maps textures to the wrong GUID.'},
+    {'fix': 'Add `Assets/Test.cs.meta` and remove the duplicate importer entry.'},
+    {'fix': 'Add `Assets/Elsewhere/Test.cs.meta`.'},
+    {'fix': 'Add `Assets/test.cs.meta`.'},
+    {'fix': 'Add `Assets/Test.cs.meta` and `Assets/Other.cs.meta`.'},
+    {'title': 'Duplicate GUID in existing metadata'},
+])
+def test_unresolved_targets_and_independent_defects_survive(extra):
+    path = 'Assets/Test.cs'
+    finding = legacy_finding(path, **extra)
+    answer = dict(findings=[finding], summary='')
+    review.verify_unity_proposals(answer, change(path, path), {path: True})
+    assert answer['findings'] == [finding]
+
+
+def test_summary_only_and_preexisting_absence():
+    path = 'Assets/Test.cs'
+    answer = dict(findings=[], summary='The change forgets to commit the new metadata.',
+                  missing_unity_meta_for=[path])
+    review.verify_unity_proposals(answer, change(path, path), {path: False})
+    assert not answer['findings']
+    answer = dict(findings=[], summary='The change forgets to commit the new metadata.')
+    review.verify_unity_proposals(answer, change(path, path), {path: True})
+    assert 'forgets' not in answer['summary']
+
+
+def test_model_can_name_only_companion_in_failure():
+    path = 'Assets/X.cs'
+    answer = dict(findings=[legacy_finding(path, failure=f'{path}.meta is absent from the reviewed commit.',
+                                           fix=f'Commit {path}.meta.')], summary='')
+    review.verify_unity_proposals(answer, change(path, path), {path: True})
+    assert answer['findings'] == []
+
+
+def test_recognized_free_text_on_edit_and_duplicate_model_channels():
+    path = 'Assets/Player.cs'
+    diff = change(path, path)
+    def output():
+        return dict(findings=[legacy_finding(path)], missing_unity_meta_for=[path], summary='')
+    answer = output()
+    review.verify_unity_proposals(answer, diff, {path: False})
+    assert not answer['findings']
+    answer = output()
+    review.verify_unity_proposals(answer, diff.replace('--- a/' + path, '--- /dev/null'), {path: False})
+    assert len(answer['findings']) == 1
+
+
+def test_review_keeps_summary_of_independent_bug(monkeypatch):
+    path = 'Assets/State.cs'
+    summary = 'Saving can discard the active player state.'
+    response = {'output_text': json.dumps({'summary': summary, 'findings': [legacy_finding(path)],
+                                           'missing_unity_meta_for': [path]})}
+    calls = setup_review(monkeypatch, change(path, path), response)
+    original = review.http_json
+    def fetch(method, url, headers, body=None, raw=False):
+        if url.endswith('/graphql'):
+            return {'data': {'repository': {'head': {'__typename': 'Commit'},
+                                           'asset0': {'__typename': 'Blob'}, 'meta0': {'__typename': 'Blob'}}}}
+        if '/contents/AGENTS.md?' in url:
+            return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(b'Unity project').decode()}
+        return original(method, url, headers, body, raw)
+    monkeypatch.setattr(review, 'http_json', fetch)
+    assert review.main(['--pr', '1']) == 0
+    posted = next(b for method, url, b in calls if method == 'POST' and url.endswith('/reviews'))
+    assert summary in posted['body']
+    assert not posted['comments']
