@@ -43,7 +43,8 @@ RECORD_PREFIX = "<!-- openai-review-run: "
 RECORD_SUFFIX = " -->"
 DISCLOSURE = os.environ.get("REVIEW_DISCLOSURE", "DISCLOSURE: LLM-GENERATED TEXT")
 SKIPPED_PATTERNS = (
-    ".env", ".env.*", "*.pem", "*.key", "credentials.json", "*credentials*.json", "Assets/Resources/*",
+    ".env", ".env.*", "*.pem", "*.key", "credentials.json", "*credentials*.json",
+    "Assets/Resources/*", "*/Assets/Resources/*",
     "*.meta", "*.lock", "*.lock.json", "package-lock.json", "uv.lock", "*.asset", "*.unity", "*.prefab",
     "*.png", "*.jpg", "*.gif", "*.webp", "*.wav", "*.ogg", "*.mp3", "*.ttf", "*.otf", "*.svg", "*.import",
     "*.tscn.import", "*.min.js", "*.dll", "*.so", "*.pck", "*.wasm",
@@ -411,15 +412,28 @@ def unity_asset_paths(diff: str, *, introduced_only: bool = False) -> list[str]:
     paths = []
     for path, patch in split_diff(diff):
         parts = path.split("/")
-        if ("Assets" in parts[:-1] or parts[0] in {"Editor", "Runtime", "Tests"}) and not is_skipped(path):
-            header = patch.split("\n@@ ", 1)[0].splitlines()
-            if any(line.startswith("+++ ") and not side_path(line[4:]) for line in header):
-                continue
-            if introduced_only and not any(line.startswith(("new file mode ", "rename to ", "copy to "))
-                                           or (line.startswith("--- ") and side_path(line[4:]) != path)
-                                           for line in header):
-                continue
-            paths.append(path)
+        if parts[0] in {"Editor", "Runtime", "Tests"} and len(parts) > 1:
+            imported = parts[1:]
+            streaming = False
+        elif "Assets" in parts[:-1]:
+            imported = parts[parts.index("Assets") + 1:]
+            streaming = imported[0] == "StreamingAssets"
+        else:
+            continue
+        # Hidden names apply inside the project's import root. The project itself
+        # can live under a tooling directory with a tilde suffix.
+        if (is_skipped(path) or imported[-1].lower().endswith(".tmp")
+                or any((p.startswith(".") and not streaming) or p.endswith("~") or p.lower() == "cvs"
+                       for p in imported)):
+            continue
+        header = patch.split("\n@@ ", 1)[0].splitlines()
+        if any(line.startswith("+++ ") and not side_path(line[4:]) for line in header):
+            continue
+        if introduced_only and not any(line.startswith(("new file mode ", "rename to ", "copy to "))
+                                       or (line.startswith("--- ") and side_path(line[4:]) != path)
+                                       for line in header):
+            continue
+        paths.append(path)
     return paths
 
 

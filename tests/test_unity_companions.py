@@ -80,7 +80,9 @@ def test_renames_deletions_and_exclusions_use_reviewed_postimages():
                'similarity index 100%\nrename from "Assets/Old name.cs"\nrename to "Assets/New name.cs"\n')
     deleted = change('Assets/Gone.cs', 'Assets/Gone.cs').replace('+++ b/Assets/Gone.cs', '+++ /dev/null')
     protected = renamed.replace('Assets/Old name.cs', 'Assets/Resources/private.cs')
-    chunks, _, _ = review.plan_review(renamed + deleted + protected, 8000, 1)
+    nested_source = protected.replace('Assets/Resources/', 'tooling~/fixture/Assets/Resources/')
+    nested_dest = renamed.replace('Assets/New name.cs', 'tooling~/fixture/Assets/Resources/private.cs')
+    chunks, _, _ = review.plan_review(renamed + deleted + protected + nested_source + nested_dest, 8000, 1)
     assert review.unity_asset_paths(chunks[0]) == ['Assets/New name.cs']
     assert 'private.cs' not in chunks[0]
 
@@ -192,3 +194,25 @@ def test_review_keeps_summary_of_independent_bug(monkeypatch):
     posted = next(b for method, url, b in calls if method == 'POST' and url.endswith('/reviews'))
     assert summary in posted['body']
     assert not posted['comments']
+
+
+@pytest.mark.parametrize(('path', 'expected'), [
+    ('Assets/.fixtures/Player.cs', False),
+    ('Assets/Tests/Player.cs~', False),
+    ('Assets/CVS/Player.cs', False),
+    ('Runtime/Samples~/Player.cs', False),
+    ('Runtime/Samples~/Assets/Player.cs', False),
+    ('Assets/Scratch/Player.tmp', False),
+    ('Assets/StreamingAssets/.well-known/apple-app-site-association', True),
+    ('Assets/StreamingAssets/.env', False),
+    ('Runtime/StreamingAssets/.well-known/name', False),
+    ('Assets/Other/StreamingAssets/.well-known/name', False),
+    ('tooling~/fixtures/Assets/Tests/Player.cs', True),
+    ('Runtime/Samples/Player.cs', True),
+])
+def test_only_imported_assets_can_generate_missing_companion_findings(path, expected):
+    diff = change(path, path).replace('--- a/' + path, '--- /dev/null')
+    assert (path in review.unity_asset_paths(diff)) == expected
+    answer = dict(findings=[], summary='', missing_unity_meta_for=[path])
+    review.verify_unity_proposals(answer, diff, {path: False})
+    assert bool(answer['findings']) == expected

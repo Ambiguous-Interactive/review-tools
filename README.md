@@ -28,7 +28,7 @@ The hidden review record and artifact retain the reported model IDs.
 When a base guide mentions Unity or the diff excludes a `.meta` file, the reviewer checks
 companions for reviewed assets under an `Assets` directory or the package roots `Editor/`,
 `Runtime/` and `Tests/`. A single GitHub metadata query reads object types at the captured
-head for up to 64 asset paths totaling 8,000 characters. The model receives only path and
+head for up to 64 asset paths totaling 8,000 characters. It skips names the Unity importer ignores, including tilde-suffixed paths, CVS directories, temporary files and dot-prefixed paths outside the project’s root StreamingAssets folder. Resource and sensitive-file exclusions apply throughout nested fixture projects. The model receives only path and
 presence facts for its chunk. The workflow allows 30 seconds for this optional lookup
 and reserves a model request's timeout before starting it. The model can propose missing
 companions for new or renamed assets when repository policy requires them. The publisher
