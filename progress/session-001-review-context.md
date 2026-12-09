@@ -23,7 +23,7 @@ SWE-PRBench found that adding file and repository context could reduce detection
 
 The reviewer now queries the reviewed Git commit for Unity asset and companion presence in one bounded metadata request. The publisher requires evidence of absence before accepting a structured proposal for a newly introduced asset. It also checks a narrow set of ordinary absence claims and preserves findings about independent importer and GUID problems.
 
-Red controls reproduced a confirmed-present companion being reported through ordinary findings and an interrupted metadata request interrupting review. Green controls cover those paths, unavailable evidence, edits versus additions, mixed findings and unrelated summaries. The local suite passed 93 tests, strict mypy, yamllint and actionlint.
+Red controls reproduced a confirmed-present companion being reported through ordinary findings and an interrupted metadata request interrupting review. Green controls cover those paths, unavailable evidence, edits versus additions, mixed findings and unrelated summaries. At commit `211211c`, the suite passed 93 tests, strict mypy, yamllint and actionlint. [Self Test evidence](https://github.com/Ambiguous-Interactive/review-tools/actions/runs/48247097291).
 
 In a replay of all 70 original named warnings, the publisher cleared 11 verbatim free-text warnings and retained 59 with a tracked-companion note. It cleared all 70 when expressed through the structured channel. All 70 simulated removals produced the structured warning. These results measure publication behavior on archived inputs. Live model routing into the new channel requires observation after adoption.
 
@@ -43,4 +43,4 @@ On the 48 revisions across 36 families where both the current and combined confi
 
 The extra context supplied the complete deciding fact for none of the 24 holdout labels. Thirteen passages contained partial evidence. A fresh retrieval experiment should measure whether it returns the relevant caller, consumer, lifecycle test or versioned dependency contract before running the reviewer. Separate executable controls verified a serialized field and a dependency conversion against the historical Rust lockfiles. A language control confirmed different behavior in checksum-pinned Lua 5.4 and 5.5 interpreters.
 
-The Unity verifier is ready for release review. Local verification passed all 106 tests, strict mypy, yamllint and actionlint. After caller adoption, measure structured proposals, suppressed false warnings, surviving free-text claims and unavailable lookups.
+The Unity verifier is ready for release review. After the import-scope and copy-path fixes, commit `1c8659b` passed all 106 tests, strict mypy, yamllint and actionlint. [Self Test evidence](https://github.com/Ambiguous-Interactive/review-tools/actions/runs/48251508093). After caller adoption, measure structured proposals, suppressed false warnings, surviving free-text claims and unavailable lookups.
