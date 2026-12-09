@@ -34,6 +34,8 @@ DEFAULT_MAX_CHUNKS = 8
 DEFAULT_MAX_REVIEW_SECONDS = 600
 MODEL_TIMEOUT_SECONDS = 300
 GUIDE_MAX_CHARS = 24000
+UNITY_MAX_ASSETS = 64
+UNITY_PATH_BUDGET = 8000
 MARKER_PREFIX = "<!-- openai-review:"
 PARTIAL_MARKER_PREFIX = "<!-- openai-review-partial:"
 RECORD_PREFIX = "<!-- openai-review-run: "
@@ -138,6 +140,10 @@ def block_path(lines: Sequence[str]) -> str:
     """A file's path from its '+++' line, its '---' line for a deletion, or its header."""
     old = ""
     for line in lines:
+        if line.startswith("@@ "):
+            break
+        if line.startswith("rename to "):
+            return unquote_git_path(line.removeprefix("rename to ").rstrip("\n"))
         if line.startswith("+++ "):
             new = side_path(line[4:])
             if new:
@@ -195,6 +201,8 @@ def skipped_block(path: str, text: str) -> bool:
         if line.startswith("@@ "):
             break
         if line.startswith(("--- ", "+++ ")) and is_skipped(side_path(line[4:])):
+            return True
+        if line.startswith(("rename from ", "rename to ")) and is_skipped(unquote_git_path(line.split(" ", 2)[2])):
             return True
     return False
 
@@ -397,6 +405,98 @@ def read_guide(root: pathlib.Path) -> str:
     return "\n\n".join(parts) if parts else "The repository has no guide file."
 
 
+def unity_asset_paths(diff: str) -> list[str]:
+    """Consider postimages in conventional Unity project and package import directories."""
+    paths = []
+    for path, patch in split_diff(diff):
+        parts = path.split("/")
+        if ("Assets" in parts[:-1] or parts[0] in {"Editor", "Runtime", "Tests"}) and not is_skipped(path):
+            header = patch.split("\n@@ ", 1)[0].splitlines()
+            if not any(line.startswith("+++ ") and not side_path(line[4:]) for line in header):
+                paths.append(path)
+    return paths
+
+
+def lookup_unity_companions(repository: str, token: str, head_sha: str,
+                            paths: Sequence[str]) -> dict[str, bool]:
+    """One bounded metadata query. Only a resolved asset and explicit null prove a missing companion."""
+    selected: list[str] = []
+    remaining = UNITY_PATH_BUDGET
+    fields = ["head: object(oid: $head) { __typename }"]
+    for path in dict.fromkeys(paths):
+        if len(selected) >= UNITY_MAX_ASSETS:
+            break
+        if len(path) > remaining:
+            continue
+        remaining -= len(path)
+        index = len(selected)
+        selected.append(path)
+        for name, suffix in (("asset", ""), ("meta", ".meta")):
+            expression = json.dumps(f"{head_sha}:{path}{suffix}")
+            fields.append(f"{name}{index}: object(expression: {expression}) {{ __typename }}")
+    if not selected:
+        return {}
+    owner, name = repository.split("/", 1)
+    query = ("query($owner:String!,$name:String!,$head:GitObjectID!){"
+             "repository(owner:$owner,name:$name){" + " ".join(fields) + "}}")
+    try:
+        response = http_json("POST", f"{GITHUB_API}/graphql", github_headers(token),
+                             {"query": query, "variables": {"owner": owner, "name": name, "head": head_sha}})
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        response = None
+    data = response.get("data") if isinstance(response, dict) and not response.get("errors") else None
+    tree = data.get("repository") if isinstance(data, dict) else None
+    if not isinstance(tree, dict) or tree.get("head") != {"__typename": "Commit"}:
+        print("::warning::Unity companion evidence unavailable for this review.")
+        return {}
+    facts = {}
+    for index, path in enumerate(selected):
+        if tree.get(f"asset{index}") != {"__typename": "Blob"} or f"meta{index}" not in tree:
+            continue
+        companion = tree[f"meta{index}"]
+        if companion is None or companion == {"__typename": "Blob"}:
+            facts[path] = companion is not None
+    return facts
+
+
+def add_unity_context(request: dict[str, Any], paths: Sequence[str], facts: Mapping[str, bool]) -> None:
+    """Keep single-purpose absence proposals separate from ordinary, independently actionable problems."""
+    schema = request["text"]["format"]["schema"]
+    request["text"]["format"]["schema"] = {
+        **schema, "required": [*schema["required"], "missing_unity_meta_for"],
+        "properties": {**schema["properties"],
+                       "missing_unity_meta_for": {"type": "array", "items": {"type": "string"}}},
+    }
+    request["instructions"] += (
+        "\nFor a missing Unity .meta companion, return only its asset path in missing_unity_meta_for, "
+        "and only if repository policy requires that companion and its exact-head status is absent. "
+        "An unlisted path has unknown status. Keep independent defects, including bad importer contents "
+        "or GUIDs, in findings. Do not repeat companion absence claims in findings or summary."
+    )
+    statuses = {path: "present" if facts[path] else "absent" for path in paths if path in facts}
+    request["input"] = "Exact-head Unity companion status by asset: " + json.dumps(statuses) + "\n\n" + request["input"]
+
+
+def verify_unity_proposals(answer: dict[str, Any], diff: str, facts: Mapping[str, bool]) -> None:
+    lines = commentable_lines(diff)
+    for finding in answer["findings"]:
+        if facts.get(finding["path"]) is True and re.search(
+                r"\.meta\b|\bunity meta(?:data)?\b", " ".join(finding[k] for k in ("title", "failure", "fix")), re.I):
+            finding["failure"] += "\n\nExact-head check: the anchor file's .meta companion is tracked."
+    proposals = answer.pop("missing_unity_meta_for", [])
+    if proposals:
+        # The free-form summary can repeat a rejected proposal.
+        answer["summary"] = "Reviewed the supplied changes."
+    for path in dict.fromkeys(proposals):
+        if path in lines and facts.get(path) is False:
+            answer["findings"].append({
+                "path": path, "line": min(lines[path], default=1), "severity": "minor",
+                "title": "Missing Unity metadata companion",
+                "failure": f"The reviewed commit has no `{path}.meta`. Unity can generate a different GUID on import.",
+                "fix": "Commit the Unity metadata companion for this asset.",
+            })
+
+
 def build_request(model: str, max_findings: int, guide: str, pull: Mapping[str, Any], diff: str,
                   dropped: Sequence[str], effort: str = "", unchanged: Sequence[str] = (),
                   cache_key: str = "") -> dict[str, Any]:
@@ -454,6 +554,9 @@ def usable_answer(response: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     findings = parsed.get("findings")
     if not isinstance(findings, list):
+        return None
+    companions = parsed.get("missing_unity_meta_for", [])
+    if not isinstance(companions, list) or not all(isinstance(path, str) for path in companions):
         return None
     for item in findings:
         if not isinstance(item, dict) or item.get("severity") not in SEVERITIES:
@@ -675,6 +778,14 @@ def main(argv: Sequence[str]) -> int:
                 guide_failures += 1
                 print("::warning::A repository guide was unavailable; continuing with available guides.")
     guide = "\n\n".join(guide_parts)[:GUIDE_MAX_CHARS]
+    # The same directory names also occur outside Unity. Use existing project evidence to
+    # scope this optional provider without a repository allowlist or extra discovery calls.
+    unity_project = bool(re.search(r"\bUnity\b", guide, re.I) or any(path.endswith(".meta") for path in dropped))
+    unity_paths = [unity_asset_paths(chunk) if unity_project else [] for chunk in chunks]
+    companion_facts: dict[str, bool] = {}
+    if any(unity_paths) and time.monotonic() + 30 + MODEL_TIMEOUT_SECONDS <= started + arguments.max_review_seconds:
+        companion_facts = lookup_unity_companions(repository, github_token, head_sha,
+                                                   [path for paths in unity_paths for path in paths])
     results: list[dict[str, Any]] = []
     usages: list[Mapping[str, Any]] = []
     successful_chunks: list[str] = []
@@ -691,6 +802,9 @@ def main(argv: Sequence[str]) -> int:
             break
         request = build_request(arguments.model, arguments.max_findings, guide, pull, chunk, [*dropped, *omitted],
                                 arguments.effort, (), f"openai-review:{repository}")
+        paths = unity_paths[index - 1]
+        if paths:
+            add_unity_context(request, paths, companion_facts)
         if len(chunks) > 1 or omitted:
             request["instructions"] += (f"\nThis is part {index} of {len(chunks)} of a bounded review. "
                                         "Only assess the supplied diff; do not claim the entire PR is correct.")
@@ -715,6 +829,8 @@ def main(argv: Sequence[str]) -> int:
         if answer is None:
             print(f"::warning::Review part {index} produced no usable result; continuing other parts.")
             continue
+        if paths:
+            verify_unity_proposals(answer, chunk, companion_facts)
         results.append(answer)
         successful_chunks.append(chunk)
     usage = sum_usage(usages)

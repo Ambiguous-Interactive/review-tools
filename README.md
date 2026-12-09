@@ -25,6 +25,17 @@ one COMMENT review per attempt with a global finding limit; reported usage is su
 Actions logs distinguish the requested model from each distinct model reported by the API.
 The hidden review record and artifact retain the reported model IDs.
 
+When a base guide mentions Unity or the diff excludes a `.meta` file, the reviewer checks
+companions for reviewed assets under an `Assets` directory or the package roots `Editor/`,
+`Runtime/` and `Tests/`. A single GitHub metadata query reads object types at the captured
+head for up to 64 asset paths totaling 8,000 characters. The model receives only path and
+presence facts for its chunk. It can propose a missing companion when repository policy
+requires one. The workflow publishes that proposal only after confirming both the asset
+and the missing companion at that head. An incomplete lookup leaves the status unknown.
+Independent importer or GUID findings remain ordinary findings. If the model puts an
+absence claim in ordinary prose, the workflow preserves the comment and adds the verified
+presence of its anchor's companion when the comment mentions Unity metadata.
+
 The reviewer retains useful partial results when a file or line cannot fit, a chunk fails,
 guides are unavailable, or the request/time budget is reached. It reserves time to publish
 completed work before the workflow deadline (the script's default review budget is ten minutes).
