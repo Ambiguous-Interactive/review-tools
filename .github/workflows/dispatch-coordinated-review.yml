@@ -37,6 +37,7 @@ jobs:
           printf 'owner=%s\nrepo=%s\n' "${COORDINATOR%%/*}" "${COORDINATOR#*/}" >> "$GITHUB_OUTPUT"
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: dispatch-token
+        continue-on-error: true
         with:
           app-id: ${{ secrets.dispatch-app-id }}
           private-key: ${{ secrets.dispatch-app-private-key }}
@@ -44,6 +45,9 @@ jobs:
           repositories: ${{ steps.target.outputs.repo }}
           permission-contents: write
       - name: Queue the verified PR identity
+        id: queue
+        if: steps.dispatch-token.outcome == 'success'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
           COORDINATOR: ${{ inputs.coordinator-repository }}
@@ -65,3 +69,9 @@ jobs:
               'publish': os.environ['PUBLISH'] == 'true', 'lane': lane,
           }}))
           PY
+      - name: Report a missed advisory review dispatch
+        if: steps.dispatch-token.outcome == 'failure' || steps.queue.outcome == 'failure'
+        run: |
+          message='OpenAI review could not be queued. Rerun this workflow to retry.'
+          printf '::warning title=OpenAI review dispatch::%s\n' "$message"
+          printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
