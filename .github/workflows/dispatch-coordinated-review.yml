@@ -1,0 +1,67 @@
+name: Dispatch Coordinated OpenAI Review
+on:
+  workflow_call:
+    inputs:
+      coordinator-repository:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        default: false
+      timeout-minutes:
+        type: number
+        default: 4
+    secrets:
+      dispatch-app-id:
+        required: true
+      dispatch-app-private-key:
+        required: true
+permissions: {}
+jobs:
+  dispatch:
+    if: >-
+      ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.type != 'Bot' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Validate the coordinator repository
+        id: target
+        env:
+          COORDINATOR: ${{ inputs.coordinator-repository }}
+        run: |
+          if [[ ! "$COORDINATOR" =~ ^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$ ]]; then
+            exit 1
+          fi
+          printf 'owner=%s\nrepo=%s\n' "${COORDINATOR%%/*}" "${COORDINATOR#*/}" >> "$GITHUB_OUTPUT"
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: dispatch-token
+        with:
+          app-id: ${{ secrets.dispatch-app-id }}
+          private-key: ${{ secrets.dispatch-app-private-key }}
+          owner: ${{ steps.target.outputs.owner }}
+          repositories: ${{ steps.target.outputs.repo }}
+          permission-contents: write
+      - name: Queue the verified PR identity
+        env:
+          GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
+          COORDINATOR: ${{ inputs.coordinator-repository }}
+          TARGET_PR: ${{ github.event.pull_request.number }}
+          TARGET_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          python3 - <<'PY' | gh api --method POST "repos/$COORDINATOR/dispatches" --input - --silent
+          from hashlib import sha256
+          import json
+          import os
+
+          repository = os.environ['GITHUB_REPOSITORY']
+          number = int(os.environ['TARGET_PR'])
+          key = f'{repository.casefold()}:{number}'
+          lane = str(int(sha256(key.encode()).hexdigest()[:8], 16) % 4)
+          print(json.dumps({'event_type': 'coordinated-review', 'client_payload': {
+              'repository': repository, 'number': number, 'head': os.environ['TARGET_HEAD'],
+              'publish': os.environ['PUBLISH'] == 'true', 'lane': lane,
+          }}))
+          PY
