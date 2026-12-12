@@ -8,6 +8,9 @@ on:
       publish:
         type: boolean
         default: false
+      timeout-minutes:
+        type: number
+        default: 4
     secrets:
       dispatch-app-id:
         required: true
@@ -21,7 +24,7 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository &&
           github.event.pull_request.user.type != 'Bot' }}
     runs-on: ubuntu-slim
-    timeout-minutes: 4
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - name: Validate the coordinator repository
         id: target
