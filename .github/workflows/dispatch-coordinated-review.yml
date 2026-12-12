@@ -5,13 +5,12 @@ on:
       coordinator-repository:
         type: string
         required: true
-      dispatch-app-client-id:
-        type: string
-        required: true
       publish:
         type: boolean
         default: false
     secrets:
+      dispatch-app-id:
+        required: true
       dispatch-app-private-key:
         required: true
 permissions: {}
@@ -36,11 +35,11 @@ jobs:
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: dispatch-token
         with:
-          client-id: ${{ inputs.dispatch-app-client-id }}
+          app-id: ${{ secrets.dispatch-app-id }}
           private-key: ${{ secrets.dispatch-app-private-key }}
           owner: ${{ steps.target.outputs.owner }}
           repositories: ${{ steps.target.outputs.repo }}
-          permission-actions: write
+          permission-contents: write
       - name: Queue the verified PR identity
         env:
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
@@ -49,14 +48,17 @@ jobs:
           TARGET_HEAD: ${{ github.event.pull_request.head.sha }}
           PUBLISH: ${{ inputs.publish }}
         run: |
-          lane=$(python3 - <<'PY'
+          python3 - <<'PY' | gh api --method POST "repos/$COORDINATOR/dispatches" --input - --silent
           from hashlib import sha256
+          import json
           import os
 
-          key = f"{os.environ['GITHUB_REPOSITORY'].casefold()}:{os.environ['TARGET_PR']}"
-          print(int(sha256(key.encode()).hexdigest()[:8], 16) % 4)
+          repository = os.environ['GITHUB_REPOSITORY']
+          number = int(os.environ['TARGET_PR'])
+          key = f'{repository.casefold()}:{number}'
+          lane = str(int(sha256(key.encode()).hexdigest()[:8], 16) % 4)
+          print(json.dumps({'event_type': 'coordinated-review', 'client_payload': {
+              'repository': repository, 'number': number, 'head': os.environ['TARGET_HEAD'],
+              'publish': os.environ['PUBLISH'] == 'true', 'lane': lane,
+          }}))
           PY
-          )
-          gh workflow run coordinated-review.yml --repo "$COORDINATOR" \
-            --field "repository=$GITHUB_REPOSITORY" --field "pull-request=$TARGET_PR" \
-            --field "head=$TARGET_HEAD" --field "publish=$PUBLISH" --field "lane=$lane"
