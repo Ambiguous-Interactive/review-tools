@@ -37,6 +37,8 @@ jobs:
           printf 'owner=%s\nrepo=%s\n' "${COORDINATOR%%/*}" "${COORDINATOR#*/}" >> "$GITHUB_OUTPUT"
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: dispatch-token
+        # This limit also applies to the post-job token revocation.
+        timeout-minutes: 1
         continue-on-error: true
         with:
           app-id: ${{ secrets.dispatch-app-id }}
@@ -46,6 +48,7 @@ jobs:
           permission-contents: write
       - name: Queue the verified PR identity
         id: queue
+        timeout-minutes: 1
         if: steps.dispatch-token.outcome == 'success'
         continue-on-error: true
         env:
@@ -72,6 +75,6 @@ jobs:
       - name: Report a missed advisory review dispatch
         if: steps.dispatch-token.outcome == 'failure' || steps.queue.outcome == 'failure'
         run: |
-          message='OpenAI review could not be queued. Rerun this workflow to retry.'
+          message='Could not confirm review dispatch. Check this commit for a review before requesting another.'
           printf '::warning title=OpenAI review dispatch::%s\n' "$message"
           printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
